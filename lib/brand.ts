@@ -43,9 +43,9 @@ const brands = {
     gradientColor: '#189AA7',
     gradientStops: [0.27, 0.88],
   },
-  // TODO(club names): the clubs' official EN/AR names are still to confirm.
+  // R-House and K-House are the official names (6 Dec).
   ryze: {
-    appName: { en: 'R-House', ar: 'آر هاوس' },
+    appName: { en: 'R-House', ar: 'ار-هاوس' },
     logo: ryzeLogo,
     primary: ['#E6EAEB', '#B1BFC2', '#8B9FA4', '#56747A', '#355961', '#032F39', '#032B34', '#022128', '#021A1F', '#011418'],
     // 500 is more orange than 600 in the source palette: deliberate there, kept.
@@ -56,7 +56,7 @@ const brands = {
     gradientStops: [0.5, 0.9],
   },
   kode: {
-    appName: { en: 'K-House', ar: 'كي هاوس' },
+    appName: { en: 'K-House', ar: 'ك-هاوس' },
     logo: kodeLogo,
     primary: ['#E5EAF4', '#D3DCEC', '#A7B8DA', '#7B95C7', '#4F71B5', '#234EA2', '#1C3E82', '#152F61', '#0E1F41', '#071020'],
     secondary: ['#FDEBE1', '#FCD1B8', '#F9B984', '#F68050', '#F25528', '#F26522', '#B34C1A', '#7F3513', '#4B1D0C', '#1F0804'],
