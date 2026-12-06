@@ -20,7 +20,7 @@ export async function getLocale(): Promise<Locale> {
 }
 
 /**
- * The strings for this request, with the club's own app name ("RYZE House")
+ * The strings for this request, with the club's own app name ("R-House")
  * in place of the default: one deployment serves every club, and appName
  * reaches the sidebar, the login card and the not-authorised page from here.
  */

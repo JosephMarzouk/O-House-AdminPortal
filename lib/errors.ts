@@ -41,6 +41,10 @@ export function errorMessage(dict: Dictionary, code: string): string {
     default_role: dict.roleDefaultError,
     // assignments
     need_at_least_one_subtask: dict.needAtLeastOneSubtask,
+    // questions (19 Nov)
+    choice_options: dict.choiceNeedsOptions,
+    category_name_required: dict.categoryNameRequired,
+    no_items: dict.noItemsLeft,
     no_items_selected: dict.noItemsSelected,
     reason_required: dict.reasonRequired,
     not_in_submitted_state: dict.notInSubmittedState,
@@ -49,7 +53,7 @@ export function errorMessage(dict: Dictionary, code: string): string {
     invalid_end_date: dict.invalidEndDate,
     // multi-place tasks (create_task_group)
     title_en_required: dict.titleEnRequired,
-    duplicate_place: dict.duplicatePlaceInTask,
+    place_window_overlap: dict.placeWindowOverlap,
     place_not_found: dict.placeNotFound,
     // rounds + week plan (0013)
     need_at_least_one_place: dict.needAtLeastOnePlace,
@@ -60,6 +64,14 @@ export function errorMessage(dict: Dictionary, code: string): string {
     // club settings
     location_invalid: dict.locationInvalid,
     location_already_set: dict.locationAlreadySet,
+    // deletes and access (26 Nov)
+    already_submitted: dict.deleteAlreadySubmitted,
+    round_deleted: dict.roundWasDeleted,
+    own_account: dict.deleteOwnAccount,
+    last_admin: dict.deleteLastAdmin,
+    name_mismatch: dict.deleteNameMismatch,
+    invalid_access: dict.accessInvalid,
+    not_grantable: dict.permissionNotGrantable,
   };
   return map[code] ?? dict.errorGeneric;
 }

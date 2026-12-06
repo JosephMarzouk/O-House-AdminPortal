@@ -16,6 +16,7 @@ import { SearchBox } from '@/components/search-box';
 import { DeniedAction, NoPermission } from '@/components/no-permission';
 import { parseOne } from '@/lib/db/assignments';
 import { matchesQuery } from '@/lib/search';
+import { DeleteRoundButton } from '@/components/rounds/delete-round-button';
 import {
   Table,
   TableBody,
@@ -93,7 +94,7 @@ export default async function RoundsPage({
   // The assignable staff, plus anyone already holding a cell who no longer
   // is (deactivated, or moved to another role) — so the picker can still show
   // their name rather than an empty cell that looks unplanned.
-  const assignable = assignableStaff(profiles, staffRoles);
+  const assignable = assignableStaff(profiles, staffRoles, me);
   const assignableIds = new Set(assignable.map((p) => p.id));
   const holders = new Set(Object.values(initial).flat());
   const staff = [
@@ -216,6 +217,7 @@ export default async function RoundsPage({
                           </Tag>
                         </TableCell>
                         <TableCell>
+                          <div className="flex items-center gap-1">
                           {canEdit ? (
                             <Button
                               variant="ghost"
@@ -233,6 +235,14 @@ export default async function RoundsPage({
                               </Button>
                             </span>
                           )}
+                          {/* 26 Nov: greyed without planner.delete. */}
+                          <DeleteRoundButton
+                            id={t.id}
+                            name={bilingual(locale, t.title_ar, t.title_en) || dict.none}
+                            denied={!can(me, 'planner.delete')}
+                            dict={dict}
+                          />
+                          </div>
                         </TableCell>
                       </TableRow>
                     );

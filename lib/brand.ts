@@ -1,7 +1,10 @@
 import type { StaticImageData } from 'next/image';
-import kodeLogo from '@/assets/tenants/kode/kode.png';
-import owestLogo from '@/assets/tenants/owest/owest.png';
-import ryzeLogo from '@/assets/tenants/ryze/ryze.png';
+// The staff app's icon (6 Dec 2026): a clipboard and tick holding the club's
+// mark, on the club's accent. Copied from o_house_app/assets/tenants, where
+// tool/staff_icons.py renders it: re-copy after a re-render, never edit here.
+import kodeLogo from '@/assets/tenants/kode/kode_app_icon.png';
+import owestLogo from '@/assets/tenants/owest/owest_app_icon.png';
+import ryzeLogo from '@/assets/tenants/ryze/ryze_app_icon.png';
 
 /**
  * Each club's brand: the portal's copy of the staff app's lib/tenant.dart,
@@ -31,7 +34,7 @@ const WHITE = '#ffffff';
 
 const brands = {
   ohouse: {
-    appName: { en: 'O House', ar: 'أو هاوس' },
+    appName: { en: 'O-House', ar: 'أو هاوس' },
     logo: owestLogo,
     primary: ['#E4E5E9', '#C6C9D2', '#A0A4B3', '#7E8497', '#5A617A', '#1D2749', '#1A2342', '#171F3A', '#141B33', '#11172C'],
     secondary: ['#E5F4F5', '#BDE3E7', '#91D0D8', '#66BCC8', '#3AA8B7', '#229BA8', '#1E8D9A', '#1B7F8C', '#17717E', '#136370'],
@@ -40,9 +43,9 @@ const brands = {
     gradientColor: '#189AA7',
     gradientStops: [0.27, 0.88],
   },
-  // TODO(club names): the clubs' official EN/AR names are still to confirm.
+  // R-House and K-House are the official names (6 Dec).
   ryze: {
-    appName: { en: 'RYZE House', ar: 'رايز هاوس' },
+    appName: { en: 'R-House', ar: 'ار-هاوس' },
     logo: ryzeLogo,
     primary: ['#E6EAEB', '#B1BFC2', '#8B9FA4', '#56747A', '#355961', '#032F39', '#032B34', '#022128', '#021A1F', '#011418'],
     // 500 is more orange than 600 in the source palette: deliberate there, kept.
@@ -53,7 +56,7 @@ const brands = {
     gradientStops: [0.5, 0.9],
   },
   kode: {
-    appName: { en: 'KODE House', ar: 'كود هاوس' },
+    appName: { en: 'K-House', ar: 'ك-هاوس' },
     logo: kodeLogo,
     primary: ['#E5EAF4', '#D3DCEC', '#A7B8DA', '#7B95C7', '#4F71B5', '#234EA2', '#1C3E82', '#152F61', '#0E1F41', '#071020'],
     secondary: ['#FDEBE1', '#FCD1B8', '#F9B984', '#F68050', '#F25528', '#F26522', '#B34C1A', '#7F3513', '#4B1D0C', '#1F0804'],
@@ -64,7 +67,7 @@ const brands = {
   },
 } satisfies Record<string, Brand>;
 
-/** A host that resolves to no club (a 404 page) still renders as O House. */
+/** A host that resolves to no club (a 404 page) still renders as O-House. */
 export function brandFor(slug: string | null | undefined): Brand {
   return (slug && (brands as Record<string, Brand>)[slug]) || brands.ohouse;
 }

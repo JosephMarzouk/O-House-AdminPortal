@@ -2,9 +2,9 @@
 
 import { revalidatePath } from 'next/cache';
 import { createClient } from '@/lib/supabase/server';
-import { templateItems } from '@/lib/template-items';
-import type { TaskGroupPlace, TemplateItem } from '@/lib/types/database';
-import { isUuid } from '@/lib/rounds';
+import { choiceProblem, orderAndStamp, templateCategories, templateItems } from '@/lib/template-items';
+import type { Category, TaskGroupPlace, TemplateItem } from '@/lib/types/database';
+import { isUuid, placeWindowOverlaps } from '@/lib/rounds';
 import { toErrorCode, type ActionResult } from '@/lib/actions/result';
 import { can, getProfile } from '@/lib/auth';
 
@@ -27,10 +27,13 @@ function friendly(message: string): string {
   if (/New deadline must be in the future/i.test(message)) return 'deadline_must_be_future';
   if (/INVALID_END_DATE/.test(message)) return 'invalid_end_date';
   if (/REASON_REQUIRED/.test(message)) return 'reason_required';
+  // REVIEW-04: approved (or never submitted) can't be sent back.
+  if (/NOT_REVIEWABLE/.test(message)) return 'not_in_submitted_state';
+  if (/NO_ITEMS/.test(message)) return 'no_items_selected';
   // create_task_group (QR-locked places).
   if (/TITLE_REQUIRED/.test(message)) return 'title_en_required';
   if (/INVALID_PLACES/.test(message)) return 'round_places_invalid';
-  if (/DUPLICATE_PLACE/.test(message)) return 'duplicate_place';
+  if (/PLACE_WINDOW_OVERLAP/.test(message)) return 'place_window_overlap';
   if (/Place not found/.test(message)) return 'place_not_found';
   return toErrorCode(message);
 }
@@ -48,6 +51,8 @@ export type NewAssignmentInput = {
   windowStart: string; // HH:MM
   windowEnd: string; // HH:MM
   items: TemplateItem[];
+  /** The task's categories (seeded from the place, edited here). Their names are copied onto the checklist. */
+  categories: Category[];
   /** Optional instructions shown to the assignee on the task. */
   taskNote?: string;
 };
@@ -80,6 +85,15 @@ export async function createAssignment(
     return { ok: false, error: 'fields_required' };
   }
   if (input.items.length === 0) return { ok: false, error: 'need_at_least_one_subtask' };
+  if (
+    Array.isArray(input.categories) &&
+    input.categories.some((c) => !c?.name_ar?.trim() && !c?.name_en?.trim())
+  ) {
+    return { ok: false, error: 'category_name_required' };
+  }
+  const categories = templateCategories(input.categories);
+  const items = templateItems(input.items, categories);
+  if (choiceProblem(items)) return { ok: false, error: 'choice_options' };
   if (input.endDate && input.endDate < input.scheduledDate) {
     return { ok: false, error: 'invalid_end_date' };
   }
@@ -94,7 +108,9 @@ export async function createAssignment(
     ...(input.endDate ? { p_end_date: input.endDate } : {}),
     p_window_start: input.windowStart,
     p_window_end: input.windowEnd,
-    p_items: templateItems(input.items),
+    // Grouped by category in the task's order, each stamped with its
+    // category's names: create_assignment copies them onto the checklist.
+    p_items: orderAndStamp(items, categories),
     p_source_template_id: input.templateId,
     p_client_id: crypto.randomUUID(), // idempotency key for a retried submit
     // Omitted rather than sent empty: the RPC also turns '' into NULL, but an
@@ -128,17 +144,16 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
  * offers no item editing here — the places' own lists are what each gets.
  *
  * The places are re-checked rather than trusted (a Server Action is an HTTP
- * endpoint): real ids, no place twice, every window two distinct "HH:MM".
+ * endpoint): real ids, every window two distinct "HH:MM", and a place listed
+ * more than once only in periods that don't overlap.
  * The form always sends a window per place, so the RPC never has to guess one.
  */
 export async function createTaskGroup(
   input: NewTaskGroupInput,
 ): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   if (!can(await getProfile(), 'checklists.create')) return { ok: false, error: 'not_authorized' };
-  const ids = input.places.map((p) => p.template_id);
   if (
     input.places.length < 2 ||
-    new Set(ids).size !== ids.length ||
     !input.places.every(
       (p) =>
         isUuid(p.template_id) &&
@@ -149,6 +164,8 @@ export async function createTaskGroup(
   ) {
     return { ok: false, error: 'round_places_invalid' };
   }
+  // A place may repeat, each time in its own period (create_task_group checks the same).
+  if (placeWindowOverlaps(input.places).size > 0) return { ok: false, error: 'place_window_overlap' };
   if (input.assigneeIds.length === 0 || !input.scheduledDate) return { ok: false, error: 'fields_required' };
   // task_groups.title_en is the push's title: create_task_group needs it.
   if (!input.titleEn.trim()) return { ok: false, error: 'title_en_required' };
@@ -158,17 +175,23 @@ export async function createTaskGroup(
   const { data, error } = await supabase.rpc('create_task_group', {
     p_title_en: input.titleEn.trim(),
     p_title_ar: input.titleAr.trim(),
-    p_places: input.places.map(({ template_id, window_start, window_end }) => ({
+    p_places: input.places.map(({ template_id, window_start, window_end, categories }) => ({
       template_id,
       window_start,
       window_end,
+      // Only real ids; absent = all of the place's categories.
+      ...(Array.isArray(categories)
+        ? { categories: categories.filter((c) => typeof c === 'string' && c.length <= 64) }
+        : {}),
     })),
     p_assignee_ids: input.assigneeIds,
     p_scheduled_date: input.scheduledDate,
     p_end_date: input.endDate || null,
     p_task_note: input.taskNote?.trim() || null,
   });
-  if (error) return { ok: false, error: friendly(error.message) };
+  if (error) {
+    return { ok: false, error: /NO_ITEMS/.test(error.message) ? 'no_items' : friendly(error.message) };
+  }
 
   revalidatePath('/assignments');
   revalidatePath('/tracker');
@@ -187,6 +210,25 @@ export async function unlockPlace(id: string): Promise<ActionResult> {
   if (error) return { ok: false, error: friendly(error.message) };
 
   revalidatePath(`/assignments/${id}`);
+  return { ok: true };
+}
+
+/**
+ * Delete a checklist nobody has submitted yet (26 Nov). A soft delete: it
+ * disappears from every screen, report and phone, and the database keeps it
+ * with who and when. A multi-place task's other unsubmitted places go too.
+ * delete_assignment checks checklists.delete, the scope (or creator) and the
+ * status again; ALREADY_SUBMITTED if someone submitted it meanwhile.
+ */
+export async function deleteAssignment(id: string): Promise<ActionResult> {
+  if (!can(await getProfile(), 'checklists.delete')) return { ok: false, error: 'not_authorized' };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc('delete_assignment', { p_assignment_id: id });
+  if (error) return { ok: false, error: friendly(error.message) };
+
+  revalidatePath('/assignments');
+  revalidatePath('/tracker');
+  revalidatePath('/');
   return { ok: true };
 }
 

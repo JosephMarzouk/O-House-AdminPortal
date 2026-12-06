@@ -1,15 +1,19 @@
+import { Fragment } from 'react';
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 import { can, getProfile } from '@/lib/auth';
 import { currentClub } from '@/lib/club';
 import {
   EFFECTIVE_STATUSES,
   eventsFor,
+  getAssignment,
   itemsFor,
   nearestDaysWithTasks,
   parseOne,
   scansFor,
 } from '@/lib/db/assignments';
-import { listDepartments } from '@/lib/db/places';
+import { listDepartments, listPlaces } from '@/lib/db/places';
+import { listProfiles } from '@/lib/db/users';
 import { reportRows } from '@/lib/db/report';
 import { getDictionary, getLocale, bilingual } from '@/lib/i18n';
 import {
@@ -22,17 +26,18 @@ import {
   parseDay,
   todayInCairo,
 } from '@/lib/format';
-import { answerLabel } from '@/lib/answers';
+import { answerLabel, groupByCategory } from '@/lib/answers';
 import { isVideo, roundMedia, type MediaLookup } from '@/lib/media';
 import { isUuid } from '@/lib/rounds';
-import { reportEnd, reportScore, workDuration } from '@/lib/report';
-import { StatusBadge } from '@/components/status-badge';
+import { reportEnd, reportFilterParams, reportQuery, reportScore, workDuration } from '@/lib/report';
+import { STATUS, StatusBadge } from '@/components/status-badge';
 import { StatusTimeline } from '@/components/status-timeline';
 import { ScanLog } from '@/components/assignments/scan-log';
 import { DownloadPdfButton } from '@/components/download-pdf-button';
 import { LinkPending } from '@/components/ui/link-pending';
 import { BackLink, PageBody, PageHeader } from '@/components/ui/page-header';
 import { NoPermission } from '@/components/no-permission';
+import { NoteBox } from '@/components/note-box';
 import {
   Table,
   TableBody,
@@ -56,18 +61,24 @@ export default async function DailyReportPage({
   searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const sp = await searchParams;
-  const day = parseDay(sp.date) ?? todayInCairo();
-  // A range (the weekly email): Saturday to Friday at most. Absent: one day.
-  const to = reportEnd(day, parseDay(sp.to));
-  const ranged = to !== day;
+  const reqDay = parseDay(sp.date) ?? todayInCairo();
   const deptParam = parseOne(sp.dept);
   const deptId = isUuid(deptParam) ? deptParam : null; // anything else = all departments
+  // One checklist (?id=): its own date, ignoring the range, department and filters.
+  const idParam = parseOne(sp.id);
+  const checklistId = isUuid(idParam) ? idParam : null;
+  // The list's filters; a malformed one is ignored here (the routes refuse it).
+  const filter =
+    reportFilterParams(
+      new URLSearchParams(Object.entries(sp).flatMap(([k, v]) => (typeof v === 'string' ? [[k, v]] : []))),
+    ) ?? {};
+  const filterQuery = reportQuery({ q: filter.q, place: filter.place, user: filter.user, status: filter.status });
 
   const [dict, locale, me] = await Promise.all([getDictionary(), getLocale(), getProfile()]);
   if (!me || !can(me, 'reports.view')) {
     return (
       <>
-        <PageHeader kicker={fmtDate(day, locale)} title={dict.dailyReport} />
+        <PageHeader kicker={fmtDate(reqDay, locale)} title={dict.dailyReport} />
         <PageBody>
           <NoPermission page dict={dict} />
         </PageBody>
@@ -75,15 +86,47 @@ export default async function DailyReportPage({
     );
   }
 
-  const [club, report, departments] = await Promise.all([
+  // One checklist: read RLS-scoped; one the caller can't see is a 404.
+  let single: Awaited<ReturnType<typeof getAssignment>> = null;
+  if (checklistId) {
+    single = await getAssignment(checklistId);
+    if (!single) notFound();
+  }
+  const day = single?.scheduled_date ?? reqDay;
+  // A range (the weekly email): Saturday to Friday at most. Absent: one day.
+  const to = single ? day : reportEnd(day, parseDay(sp.to));
+  const ranged = to !== day;
+
+  const [club, report, departments, placeList] = await Promise.all([
     currentClub(),
-    reportRows(day, to, deptId),
+    single
+      ? listProfiles().then((profiles) => {
+          const { items: _items, ...row } = single;
+          return { rows: [row], total: 1, fetched: 1, profiles };
+        })
+      : reportRows(day, to, deptId, filter),
     listDepartments(),
+    !single && filter.place ? listPlaces() : [],
   ]);
 
   const { rows, profiles } = report;
   const names = new Map(profiles.map((p) => [p.id, p.name]));
-  const dept = deptId ? departments.find((d) => d.id === deptId) : undefined;
+  const dept = !single && deptId ? departments.find((d) => d.id === deptId) : undefined;
+  // What the filters were, said in the header so a PDF states it.
+  const filterNote = single
+    ? null
+    : [
+        filter.q && `${dict.checklistName}: ${filter.q}`,
+        filter.place &&
+          `${dict.place}: ${(() => {
+            const p = placeList.find((x) => x.id === filter.place);
+            return p ? bilingual(locale, p.title_ar, p.title_en) : filter.place;
+          })()}`,
+        filter.user && `${dict.person}: ${names.get(filter.user) ?? filter.user}`,
+        filter.status && `${dict.status}: ${dict[STATUS[filter.status].label]}`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
   // An empty day is usually "the checklists are on other days" — offer them.
   const nearby = rows.length === 0 ? await nearestDaysWithTasks(day) : null;
@@ -133,14 +176,30 @@ export default async function DailyReportPage({
             <BackLink href="/reports" label={dict.back} />
           </span>
         }
-        title={`${ranged ? dict.weeklyReport : dict.dailyReport} — ${dept ? bilingual(locale, dept.name_ar, dept.name_en) : dict.allDepartments}`}
+        title={
+          single
+            ? `${title(single)} — ${dict.checklistReport}`
+            : `${ranged ? dict.weeklyReport : dict.dailyReport} — ${dept ? bilingual(locale, dept.name_ar, dept.name_en) : dict.allDepartments}`
+        }
         subtitle={[
           bilingual(locale, club.name.ar, club.name.en),
           ranged ? fmtPeriod(day, to, locale) : fmtDate(day, locale),
+          filterNote ? `${dict.reportFilteredBy}: ${filterNote}` : null,
           `${dict.reportGeneratedBy} ${me.name} · ${fmtDateTime(new Date().toISOString(), locale)}`,
-        ].join(' · ')}
+        ].filter(Boolean).join(' · ')}
         actions={
-          <DownloadPdfButton date={day} to={ranged ? to : undefined} dept={deptId ?? 'all'} label={dict.exportPdf} dict={dict} />
+          single ? (
+            <DownloadPdfButton id={single.id!} label={dict.exportPdf} dict={dict} />
+          ) : (
+            <DownloadPdfButton
+              date={day}
+              to={ranged ? to : undefined}
+              dept={deptId ?? 'all'}
+              filter={filter}
+              label={dict.exportPdf}
+              dict={dict}
+            />
+          )
         }
       />
 
@@ -177,7 +236,7 @@ export default async function DailyReportPage({
                 {[...nearby.before, ...nearby.after].map((d) => (
                   <Link
                     key={d}
-                    href={`/reports/daily?date=${d}&dept=${deptId ?? 'all'}`}
+                    href={`/reports/daily?date=${d}&dept=${deptId ?? 'all'}${filterQuery ? `&${filterQuery}` : ''}`}
                     className="relative [&_.link-hint]:-end-2 font-semibold text-cyan-dark hover:underline"
                   >
                     {fmtDate(d, locale)}
@@ -257,7 +316,12 @@ export default async function DailyReportPage({
               return (
                 <section key={a.id} className="space-y-4 print:break-before-page">
                   <div>
-                    <h2 className="text-heading">{title(a)}</h2>
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <h2 className="text-heading">{title(a)}</h2>
+                      {/* Screen only (the button hides itself in print), and not for a
+                          report of this one checklist, which has its own at the top. */}
+                      {!single && <DownloadPdfButton id={a.id!} label={dict.downloadPdf} dict={dict} variant="outline" />}
+                    </div>
                     <p className="text-sm text-text/55">
                       {[place(a), fmtPeriod(a.scheduled_date, a.end_date, locale), fmtWindow(a.window_start, a.window_end)]
                         .filter(Boolean)
@@ -322,7 +386,17 @@ export default async function DailyReportPage({
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {its.map((i) => {
+                        {groupByCategory(its, locale).map((g) => (
+                        <Fragment key={g.key || '-'}>
+                        {/* A category heading row, only when the checklist has categories (19 Nov). */}
+                        {g.title && (
+                          <TableRow>
+                            <TableCell colSpan={4} className="bg-text/5 font-semibold">
+                              {g.title}
+                            </TableCell>
+                          </TableRow>
+                        )}
+                        {g.items.map((i) => {
                           const photos = (i.photo_paths ?? [])
                             .map(media)
                             .filter((u): u is string => u !== null);
@@ -330,12 +404,24 @@ export default async function DailyReportPage({
                             <TableRow key={i.id}>
                               <TableCell className="whitespace-normal">
                                 {bilingual(locale, i.text_ar, i.text_en) || dict.none}
-                                {i.note && <div className="text-caption text-text/55">{i.note}</div>}
-                                {i.reject_note && <div className="text-caption text-magenta">{i.reject_note}</div>}
+                                {i.note && (
+                                  <NoteBox tone="staff" label={dict.itemComment} className="mt-1 text-caption">
+                                    {i.note}
+                                  </NoteBox>
+                                )}
+                                {i.reject_note && (
+                                  <NoteBox tone="manager" label={dict.rejectReason} className="mt-1 text-caption">
+                                    {i.reject_note}
+                                  </NoteBox>
+                                )}
                               </TableCell>
-                              <TableCell>{i.answer ? answerLabel(i.type, i.answer, dict) : dict.none}</TableCell>
+                              <TableCell>{i.answer ? answerLabel(i.type, i.answer, dict, i.options, locale) : dict.none}</TableCell>
                               <TableCell className="text-end tabular-nums">{n(i.status === 'done' ? 1 : 0)}</TableCell>
                               <TableCell>
+                                {/* Deleted after 3 months (26 Nov): say so, not a blank cell. */}
+                                {photos.length === 0 && i.media_purged_at && (
+                                  <span className="text-caption text-text/55">{dict.mediaPurged}</span>
+                                )}
                                 {photos.length > 0 && (
                                   <div className="flex flex-wrap gap-1">
                                     {photos.map((url) =>
@@ -354,29 +440,29 @@ export default async function DailyReportPage({
                             </TableRow>
                           );
                         })}
+                        </Fragment>
+                        ))}
                       </TableBody>
                     </Table>
                   )}
 
+                  {/* Coloured by who wrote it (components/note-box.tsx). */}
                   {(a.task_note || a.submit_note || a.review_note) && (
-                    <div className="space-y-1 text-sm">
+                    <div className="space-y-2">
                       {a.task_note && (
-                        <p>
-                          <span className="me-2 text-label uppercase">{dict.taskNote}</span>
+                        <NoteBox tone="info" label={dict.taskNote}>
                           {a.task_note}
-                        </p>
+                        </NoteBox>
                       )}
                       {a.submit_note && (
-                        <p>
-                          <span className="me-2 text-label uppercase">{dict.submitNote}</span>
+                        <NoteBox tone="staff" label={dict.submitNote}>
                           {a.submit_note}
-                        </p>
+                        </NoteBox>
                       )}
                       {a.review_note && (
-                        <p>
-                          <span className="me-2 text-label uppercase">{dict.reviewNote}</span>
+                        <NoteBox tone="manager" label={dict.reviewNote}>
                           {a.review_note}
-                        </p>
+                        </NoteBox>
                       )}
                     </div>
                   )}

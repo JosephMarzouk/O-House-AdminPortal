@@ -89,7 +89,15 @@ export function mayDeleteRole(
  */
 export const STAFF_APP = 'staff_app.view';
 
+/**
+ * Held by the built-in Admin role alone and never given to another role
+ * (26 Nov; save_role refuses it: NOT_GRANTABLE). The Roles screen shows it,
+ * never as tickable.
+ */
+export const NOT_GRANTABLE = new Set(['users.delete']);
+
 export function mayGrant(me: Caller, key: string): boolean {
+  if (NOT_GRANTABLE.has(key)) return false;
   return key === STAFF_APP || can(me, key);
 }
 
@@ -161,15 +169,61 @@ export function mayManageUser(me: Caller, user: { id: string; roleId: string }):
 }
 
 /**
+ * May I change this report-mail list ('all' or a department id)? set_report_mail's
+ * own rule: club_settings.edit + reports.view (the PDFs are rendered as the saver),
+ * and a department in my scope. 'all' also stands for the frequency and sender:
+ * whole-club scope only, since every department's PDF is rendered as whoever saved them.
+ */
+export function mayEditReportMail(me: Caller, list: string): boolean {
+  const a = me?.access;
+  if (!a || !can(me, 'club_settings.edit') || !can(me, 'reports.view')) return false;
+  if (a.scope === 'all') return true;
+  if (list === 'all') return false;
+  return a.scope === 'team' || (a.scope === 'departments' && a.departments.includes(list));
+}
+
+/**
  * Who is offered as someone's manager: people whose role sees a team or the
  * whole club and either manages staff (users.edit) or follows checklists
  * (checklists.view). A manager_id only widens what a 'team' role sees; 'all'
  * roles stay on the list because Admins were managers before custom roles.
  * Kept simple on purpose: set_user_manager accepts anyone.
  */
+/**
+ * The Access a new person starts with, from their role (26 Nov; the migration
+ * back-filled everyone the same way): portal.view and staff_app.view → both,
+ * one of them → that one, neither → both. The form pre-fills it; the admin
+ * may change it.
+ */
+export function defaultAccessFor(permissions: readonly string[]): 'portal' | 'app' | 'both' {
+  const portal = permissions.includes('portal.view');
+  const app = permissions.includes(STAFF_APP);
+  return portal && !app ? 'portal' : app && !portal ? 'app' : 'both';
+}
+
 export function canBeManager(role: { scope: RoleScope; permissions: string[] }): boolean {
   return (
     (role.scope === 'team' || role.scope === 'all') &&
     (role.permissions.includes('users.edit') || role.permissions.includes('checklists.view'))
   );
+}
+
+/**
+ * May the caller hand a checklist to this person? The database's rule
+ * (check_assignees): scope all, anyone; scope departments, the role's
+ * departments; scope team or own, themselves and their own department (never
+ * on a missing department). Fails closed with no access.
+ */
+export function mayAssignTo(
+  me: { id: string; department_id: string | null; access: Access | null },
+  person: { id: string; department_id: string | null },
+): boolean {
+  const a = me.access;
+  if (!a) return false;
+  if (a.scope === 'all') return true;
+  if (a.scope === 'departments') {
+    return person.department_id !== null && a.departments.includes(person.department_id);
+  }
+  if (person.id === me.id) return true;
+  return me.department_id !== null && person.department_id === me.department_id;
 }

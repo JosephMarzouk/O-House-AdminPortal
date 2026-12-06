@@ -11,9 +11,11 @@ import { listProfiles } from '@/lib/db/users';
 import { can, getProfile } from '@/lib/auth';
 import { getDictionary, getLocale, bilingual } from '@/lib/i18n';
 import { assigneeNames, fmtDateTime, fmtPeriod, fmtWindow } from '@/lib/format';
+import { DownloadPdfButton } from '@/components/download-pdf-button';
 import { StatusTimeline } from '@/components/status-timeline';
-import { answerLabel, correctLabel } from '@/lib/answers';
-import { isVideo, roundMedia } from '@/lib/media';
+import { answerLabel, correctLabel, groupByCategory } from '@/lib/answers';
+import { roundMedia } from '@/lib/media';
+import { EvidenceGallery } from '@/components/assignments/evidence-gallery';
 import { listRefusals } from '@/lib/db/sync';
 import { SyncRefusals } from '@/components/sync-refusals';
 import { StatusBadge } from '@/components/status-badge';
@@ -23,6 +25,8 @@ import { UnlockPlaceButton } from '@/components/assignments/unlock-place-button'
 import { Card } from '@/components/ui/card';
 import { BackLink, PageBody, PageHeader } from '@/components/ui/page-header';
 import { Tag } from '@/components/ui/tag';
+import { NoteBox } from '@/components/note-box';
+import { DeleteAssignmentButton } from '@/components/assignments/delete-assignment-button';
 import type { AssignmentItem } from '@/lib/types/database';
 
 export default async function AssignmentDetailPage({
@@ -52,6 +56,8 @@ export default async function AssignmentDetailPage({
     bilingual(locale, a.template_title_ar, a.template_title_en);
   const place = bilingual(locale, a.site_name_ar, a.site_name_en);
   const signature = media(a.signature_url);
+  // Never submitted: pending or in progress and never sent back (delete_assignment's rule).
+  const deletable = (a.status === 'pending' || a.status === 'in_progress') && !a.reviewed_at;
 
   // A checklist item has four states; they borrow the assignment tones so
   // "done" reads as approved-cyan, "rejected" as solid magenta and a
@@ -80,6 +86,28 @@ export default async function AssignmentDetailPage({
       <PageHeader
         kicker={<BackLink href="/assignments" label={dict.back} />}
         title={title || dict.none}
+        actions={
+          deletable || can(me, 'reports.view') ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {/* The same permission the PDF route checks. */}
+              {can(me, 'reports.view') && (
+                <DownloadPdfButton id={a.id!} label={dict.downloadPdf} dict={dict} variant="outline" />
+              )}
+              {/* Only while nobody has submitted it (26 Nov). Greyed without
+                  checklists.delete, the portal's "you can see it, not use it". */}
+              {deletable && (
+                <DeleteAssignmentButton
+                  id={a.id!}
+                  summary={[title, assigneeNames(a), fmtPeriod(a.scheduled_date, a.end_date, locale)].filter(Boolean).join(' · ')}
+                  group={a.group_size !== null && a.group_size > 1 && !a.round_id}
+                  denied={!can(me, 'checklists.delete')}
+                  after="/assignments"
+                  dict={dict}
+                />
+              )}
+            </div>
+          ) : undefined
+        }
         // round · place · date · window — the same subtitle the app builds
         subtitle={[
           bilingual(locale, a.round_title_ar, a.round_title_en),
@@ -123,25 +151,23 @@ export default async function AssignmentDetailPage({
           </div>
         </dl>
 
+        {/* Coloured by who wrote it (components/note-box.tsx). */}
         {a.task_note && (
-          <p className="max-w-2xl rounded-card bg-surface px-3 py-2 text-sm">
-            <span className="me-2 text-label uppercase">{dict.taskNote}</span>
+          <NoteBox tone="info" label={dict.taskNote}>
             {a.task_note}
-          </p>
+          </NoteBox>
         )}
 
         {a.submit_note && (
-          <p className="max-w-2xl rounded-card bg-surface px-3 py-2 text-sm">
-            <span className="me-2 text-label uppercase">{dict.submitNote}</span>
+          <NoteBox tone="staff" label={dict.submitNote}>
             {a.submit_note}
-          </p>
+          </NoteBox>
         )}
 
         {a.review_note && (
-          <p className="max-w-2xl rounded-card bg-magenta-tint px-3 py-2 text-sm text-magenta-deep">
-            <span className="me-2 text-label uppercase">{dict.rejectReason}</span>
+          <NoteBox tone="manager" label={dict.rejectReason}>
             {a.review_note}
-          </p>
+          </NoteBox>
         )}
 
         {/* QR-locked places: who scanned, a bad code, a supervisor's unlock.
@@ -168,12 +194,17 @@ export default async function AssignmentDetailPage({
             // deprecated submissions.answers jsonb instead.
             <p className="mt-4 text-text/55">{dict.noData}</p>
           ) : (
-            <ul className="mt-4 space-y-2">
-              {a.items.map((item) => {
+            <div className="mt-4 space-y-4">
+              {/* Category headings only when the checklist has categories (19 Nov). */}
+              {groupByCategory(a.items, locale).map((g) => (
+              <div key={g.key || '-'} className="space-y-2">
+              {g.title && <h3 className="section-label">{g.title}</h3>}
+            <ul className="space-y-2">
+              {g.items.map((item) => {
                 const photos = (item.photo_paths ?? [])
                   .map(media)
                   .filter((u): u is string => u !== null);
-                const rule = correctLabel(item.type, item.correct, dict, locale);
+                const rule = correctLabel(item.type, item.correct, dict, locale, item.options);
                 return (
                   <li key={item.id}>
                   <Card className="flex flex-wrap items-start gap-3">
@@ -195,7 +226,7 @@ export default async function AssignmentDetailPage({
                             <span>
                               <span className="text-text/55">{dict.answer}: </span>
                               <span className="font-semibold">
-                                {answerLabel(item.type, item.answer, dict)}
+                                {answerLabel(item.type, item.answer, dict, item.options, locale)}
                               </span>
                             </span>
                           )}
@@ -214,52 +245,42 @@ export default async function AssignmentDetailPage({
                           <span className="rounded-card bg-magenta-tint px-2 py-tag-y">
                             {dict.flaggedAnswer.replace(
                               '{answer}',
-                              answerLabel(item.type, item.flagged_answer, dict),
+                              answerLabel(item.type, item.flagged_answer, dict, item.options, locale),
                             )}{' '}
                             · {fmtDateTime(item.flagged_at, locale)}
                           </span>
                         </p>
                       )}
-                      {item.note && <p className="text-sm text-text/55">{item.note}</p>}
-                      {item.reject_note && <p className="text-sm text-magenta">{item.reject_note}</p>}
+                      {item.note && (
+                        <NoteBox tone="staff" label={dict.itemComment} className="mt-2">
+                          {item.note}
+                        </NoteBox>
+                      )}
+                      {item.reject_note && (
+                        <NoteBox tone="manager" label={dict.rejectReason} className="mt-2">
+                          {item.reject_note}
+                        </NoteBox>
+                      )}
+                      {/* Evidence over 3 months old is deleted (26 Nov); say so
+                          rather than look as if no photo was ever taken. */}
+                      {item.media_purged_at && (
+                        <p className="inline-flex items-center gap-1 text-caption text-text/55">
+                          <CameraIcon className="size-icon-sm" />
+                          {dict.mediaPurged}
+                        </p>
+                      )}
                     </div>
 
-                    {/* Photo evidence is permanent: view only, never a delete control. */}
-                    {photos.length > 0 && (
-                      <div className="flex gap-2">
-                        {photos.map((url) =>
-                          // A camera clip (the app's "Record a video"). The
-                          // signed link keeps the stored .mp4 path.
-                          isVideo(url) ? (
-                            <video
-                              key={url}
-                              src={url}
-                              controls
-                              preload="metadata"
-                              className="h-thumb max-w-64 rounded-card bg-ink"
-                            />
-                          ) : (
-                            <a key={url} href={url} target="_blank" rel="noopener noreferrer">
-                              {/* Plain <img>: these are 5MB+ camera JPEGs from a
-                                  public bucket, and next/image would proxy every
-                                  one through the optimizer for a thumbnail. */}
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img
-                                src={url}
-                                alt={dict.photo}
-                                loading="lazy"
-                                className="size-thumb rounded-card object-cover"
-                              />
-                            </a>
-                          ),
-                        )}
-                      </div>
-                    )}
+                    {/* Photos and camera clips; each opens a large viewer. */}
+                    {photos.length > 0 && <EvidenceGallery urls={photos} dict={dict} locale={locale} />}
                   </Card>
                   </li>
                 );
               })}
             </ul>
+              </div>
+              ))}
+            </div>
           )}
         </section>
 
