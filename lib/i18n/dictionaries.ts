@@ -576,7 +576,7 @@ export const dictionaries = {
   },
 
   en: {
-    appName: 'O House',
+    appName: 'O-House',
     appSubtitle: 'Admin portal',
 
     signIn: 'Sign in',
